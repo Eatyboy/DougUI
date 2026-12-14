@@ -32,5 +32,5 @@ if(DOUGUI_BUILD_ADAPTERS)
 endif()
 
 if(DOUGUI_BUILD_EXAMPLES)
-    add_subdirectory(examples/minimal)
+    add_subdirectory(examples/basic_raylib)
 endif()

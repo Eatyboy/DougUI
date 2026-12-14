@@ -515,8 +515,6 @@ struct TextConfig {
 };
 
 struct Style {
-    Texture texture;
-
     Dim sizing = { fit(), fit() };
     Spacing padding;
     Spacing margin;
@@ -530,11 +528,18 @@ struct Style {
     std::array<float, CORNER_COUNT> corner_roundness = { 0 };
     Color background_color = gray;
 
+    Texture texture;
+
     float border_width = 0;
     Color border_color = dark_gray;
 
     TextConfig text_config;
 };
+
+inline bool is_nine_sliced(const Style& style) {
+    const NineSliceInsets& n = style.texture.insets;
+    return n.left > 0 || n.right > 0 || n.top > 0 || n.bottom > 0;
+}
 
 constexpr float rounded_sm = 2.0f;
 constexpr float rounded = 4.0f;
@@ -624,8 +629,6 @@ struct Callbacks {
 };
 
 struct PanelStyle {
-    Texture texture;
-
     Dim sizing = { fit(), fit() };
     Spacing padding;
     Spacing margin;
@@ -639,6 +642,8 @@ struct PanelStyle {
     std::array<float, CORNER_COUNT> corner_roundness = { 0 };
     Color background_color = white;
 
+    Texture texture;
+
     float border_width = 0;
     Color border_color = dark_gray;
 
@@ -646,7 +651,6 @@ struct PanelStyle {
 
     inline Style to_style() const {
         return Style{
-            .texture = texture,
             .sizing = sizing,
             .padding = padding,
             .margin = margin,
@@ -657,6 +661,7 @@ struct PanelStyle {
             .child_gap = child_gap,
             .corner_roundness = corner_roundness,
             .background_color = background_color,
+            .texture = texture,
             .border_width = border_width,
 
             .border_color = border_color,
@@ -688,7 +693,7 @@ struct TextStyle {
 
 struct RectRenderCommand {
     Rect bounds;
-    Color fill;
+    Color fill_color;
     Color border_color;
     float border_width = 0;
     float corner_radii[CORNER_COUNT] = { 0 };
@@ -704,10 +709,11 @@ struct ImageRenderCommand {
 };
 
 struct TextRenderCommand {
-    Vec2 baseline_origin;
+    Vec2 top_left;
     std::string_view text;
     uint64_t font_handle = 0;
     float size = DEFAULT_FONT_SIZE;
+    float spacing = 2.0f;
     Color color = black;
 };
 
@@ -873,11 +879,15 @@ inline void UIContext::close_element() {
 
     Texture image = element->style.texture;
     if (element->style.sizing.width.mode == SizingMode::fit) {
-        if (element->style.texture.handle != 0) {
+        if (element->style.texture.handle != 0 && !is_nine_sliced(element->style)) {
             element->size.x = image.size.x;
         } else {
             element->size.x += element->style.padding.left + element->style.padding.right;
             if (element->style.flex_dir == FlexDir::row) element->size.x += total_child_gap;
+            if (is_nine_sliced(element->style)) {
+                const NineSliceInsets& n = element->style.texture.insets;
+                element->size.x = fmaxf(element->size.x, n.left + n.right);
+            }
         }
     }
 
@@ -899,11 +909,15 @@ inline void UIContext::fit_heights(Element* element) {
 
     if (element->style.sizing.height.mode == SizingMode::fit) {
         Texture image = element->style.texture;
-        if (image.handle != 0) {
+        if (image.handle != 0 && !is_nine_sliced(element->style)) {
             element->size.y = image.size.y;
         } else {
             element->size.y += element->style.padding.top + element->style.padding.bottom;
             if (element->style.flex_dir == FlexDir::column) element->size.y += total_child_gap;
+            if (is_nine_sliced(element->style)) {
+                const NineSliceInsets& n = element->style.texture.insets;
+                element->size.y = fmaxf(element->size.y, n.top + n.bottom);
+            }
         }
     }
 
@@ -1114,6 +1128,8 @@ inline void UIContext::resolve_callbacks() {
         element_stack.pop_back();
         for (Element* child : curr->children) element_stack.push_back(child);
 
+        if (curr->id == 0) continue;
+
         if (point_in_rect(mouse_state.mouse_pos, curr->position, curr->size, curr->style.corner_roundness)) {
             hot_id = curr->id;
             if (curr->on_hover != nullptr) curr->on_hover(*curr);
@@ -1136,10 +1152,11 @@ inline void UIContext::render(Element* element) {
 
     if (element->is_text()) {
         render_command_buffer.emplace_back(TextRenderCommand{
-            .baseline_origin = element->position,
+            .top_left = element->position,
             .text = element->label,
             .font_handle = style.text_config.font,
             .size = style.text_config.font_size,
+            .spacing = style.text_config.font_spacing,
             .color = style.text_config.text_color,
         });
         render_command_count++;
@@ -1151,6 +1168,7 @@ inline void UIContext::render(Element* element) {
                 .bounds = element->get_rect(),
                 .texture_handle = style.texture.handle,
                 .tint = style.background_color,
+                .nine_slice_insets = style.texture.insets,
             };
             for (int i = 0; i < CORNER_COUNT; i++) {
                 float corner_roundness = style.corner_roundness[i] == dui::rounded_full
@@ -1163,7 +1181,7 @@ inline void UIContext::render(Element* element) {
         } else {
             auto render_command = RectRenderCommand{
                 .bounds = element->get_rect(),
-                .fill = style.background_color,
+                .fill_color = style.background_color,
                 .border_color = style.border_color,
                 .border_width = style.border_width,
                 .edge_softness = 1,
