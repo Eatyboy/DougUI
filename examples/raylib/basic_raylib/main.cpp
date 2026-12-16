@@ -1,24 +1,10 @@
-#include <dougui.h>
-#include <raylib.h>
+#include <dougui_raylib.h>
+
 #include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <string>
-#include <string_view>
-#include <unordered_map>
-#include <variant>
 #include <vector>
-
-template<class... Ts> struct overloaded : Ts... { using Ts::operator()...; };
-
-static Rectangle to_raylib(dui::Rect r) { return Rectangle{ r.x, r.y, r.width, r.height }; }
-static Color to_raylib(dui::Color c) { return Color{ c.r, c.g, c.b, c.a }; }
-
-static float raylib_roundness(Rectangle r, float radius) {
-    float shortest_side = std::min(r.width, r.height);
-    if (shortest_side <= 0.0f) return 0.0f;
-    return std::clamp(2.0f * radius / shortest_side, 0.0f, 1.0f);
-}
 
 static dui::Color shade(dui::Color c, float amount) {
     auto channel = [amount](uint8_t v) {
@@ -30,24 +16,21 @@ static dui::Color shade(dui::Color c, float amount) {
 
 constexpr float UI_SCALE = 1.5f;
 
-constexpr float px(float value) { return value * UI_SCALE; }
+static constexpr float px(float value) { return value * UI_SCALE; }
 
 static dui::Spacing spacing(float left, float top, float right, float bottom) {
     return dui::Spacing{ px(left), px(top), px(right), px(bottom) };
 }
 
-constexpr int ROUNDED_RECT_SEGMENTS = 8;
 constexpr const char* RESOURCES_DIR = DOUGUI_EXAMPLE_RESOURCES;
-constexpr uint64_t INTER_FONT = 1;
 constexpr int INTER_FONT_BASE_SIZE = 64;
-constexpr uint64_t DOUG_TEXTURE = 1;
-constexpr uint64_t UI_FRAME_TEXTURE = 2;
 constexpr float UI_FRAME_INSET = 32.0f;
 constexpr float FRAME_CONTENT_PADDING = UI_FRAME_INSET + px(8.0f);
 constexpr float DOUG_CARD_WIDTH = px(500.0f);
 constexpr float STASH_CARD_WIDTH = px(360.0f);
 constexpr float BAR_WIDTH = px(220.0f);
 constexpr float BAR_HEIGHT = px(14.0f);
+constexpr float PERCENT_WIDTH = px(52.0f);
 constexpr int STAT_COUNT = 3;
 constexpr int VIBES_STAT = 2;
 constexpr size_t MAX_SNACKS = 8;
@@ -140,40 +123,34 @@ static void eat_snack(DougState& state, int snack_id) {
     state.snacks.erase(it);
 }
 
-static dui::TextStyle text_style(float size, dui::Color color) {
-    return dui::TextStyle{
-        .text_config = {
-            .font = INTER_FONT,
-            .font_size = px(size),
-            .text_color = color,
-            .font_spacing = 0.0f,
-        },
-    };
-}
-
 int main() {
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_MSAA_4X_HINT);
     InitWindow(1920, 1080, "DougUI Basic Raylib Example");
     SetTargetFPS(60);
 
-    Font default_font = GetFontDefault();
+    raylib_resource_registry.init();
+
     Font inter_font = LoadFontEx((std::string(RESOURCES_DIR) + "/Inter.ttf").c_str(), INTER_FONT_BASE_SIZE, nullptr, 0);
     GenTextureMipmaps(&inter_font.texture);
     SetTextureFilter(inter_font.texture, TEXTURE_FILTER_TRILINEAR);
-    std::unordered_map<uint64_t, Font> fonts = { { INTER_FONT, inter_font } };
-    auto font_for = [&](uint64_t handle) {
-        auto it = fonts.find(handle);
-        return it != fonts.end() ? it->second : default_font;
+    auto inter_font_handle = raylib_resource_registry.register_font(inter_font);
+    auto text_style = [inter_font_handle](float size, dui::Color color) {
+        return dui::TextStyle{
+            .text_config = {
+                .font = inter_font_handle,
+                .font_size = px(size),
+                .text_color = color,
+                .font_spacing = 0.0f,
+            },
+        };
     };
 
     Texture2D doug_texture = LoadTexture((std::string(RESOURCES_DIR) + "/Doug_sit_and_wave.png").c_str());
     Texture2D ui_frame_texture = LoadTexture((std::string(RESOURCES_DIR) + "/ui_3x3.png").c_str());
-    std::unordered_map<uint64_t, Texture2D> textures = {
-        { DOUG_TEXTURE, doug_texture },
-        { UI_FRAME_TEXTURE, ui_frame_texture },
-    };
+    auto ui_frame_texture_handle = raylib_resource_registry.register_texture(ui_frame_texture);
+    auto doug_texture_handle = raylib_resource_registry.register_texture(doug_texture);
     dui::Texture ui_frame{
-        .handle = UI_FRAME_TEXTURE,
+        .handle = ui_frame_texture_handle,
         .size = { static_cast<float>(ui_frame_texture.width), static_cast<float>(ui_frame_texture.height) },
         .insets = { UI_FRAME_INSET, UI_FRAME_INSET, UI_FRAME_INSET, UI_FRAME_INSET },
     };
@@ -181,10 +158,7 @@ int main() {
     float doug_width = doug_texture.height > 0 ? doug_height * doug_texture.width / doug_texture.height : doug_height;
 
     dui::UIContext ui;
-    ui.set_measure_text_function([&](std::string_view text, const dui::TextConfig& config) {
-        Vector2 size = MeasureTextEx(font_for(config.font), std::string(text).c_str(), config.font_size, config.font_spacing);
-        return dui::Vec2(size.x, size.y);
-    });
+    ui.set_measure_text_function(example_measure_text_function);
 
     DougState state;
 
@@ -192,7 +166,7 @@ int main() {
                       float text_size, dui::Spacing padding, std::function<void()> on_click) {
         dui::PanelStyle style{
             .padding = padding,
-            .align_y = dui::AlignY::center,
+            .child_align_y = dui::AlignY::center,
             .corner_roundness = dui::uniform_roundness(px(dui::rounded_lg)),
             .background_color = enabled ? color : DISABLED_BUTTON,
         };
@@ -225,18 +199,18 @@ int main() {
             ui.panel({
                 .sizing = { dui::grow(), dui::fit() },
                 .flex_dir = dui::FlexDir::row,
+                .child_align_y = dui::AlignY::center,
                 .child_gap = px(16),
                 .background_color = dui::transparent,
             }, [&] {
                 ui.panel({
                     .sizing = { dui::fixed(doug_width), dui::fixed(doug_height) },
                     .background_color = dui::white,
-                    .texture = { .handle = DOUG_TEXTURE, .size = { doug_width, doug_height } },
+                    .texture = { .handle = doug_texture_handle, .size = { doug_width, doug_height } },
                 });
 
                 ui.panel({
                     .flex_dir = dui::FlexDir::column,
-                    .align_y = dui::AlignY::center,
                     .child_gap = px(6),
                     .background_color = dui::transparent,
                 }, [&] {
@@ -255,14 +229,19 @@ int main() {
                     ui.panel({
                         .sizing = { dui::grow(), dui::fit() },
                         .flex_dir = dui::FlexDir::row,
+                        .child_align_y = dui::AlignY::center,
                         .child_gap = px(12),
                         .background_color = dui::transparent,
                     }, [&] {
-                        ui.text(stat.name, text_style(20, TEXT_DARK));
+                        ui.panel({
+                            .sizing = { dui::grow(), dui::fit() },
+                            .background_color = dui::transparent,
+                        }, [&] {
+                            ui.text(stat.name, text_style(20, TEXT_DARK));
+                        });
 
                         ui.panel({
                             .sizing = { dui::fixed(BAR_WIDTH), dui::fixed(BAR_HEIGHT) },
-                            .align_y = dui::AlignY::center,
                             .corner_roundness = dui::uniform_roundness(dui::rounded_full),
                             .background_color = BAR_TRACK,
                         }, [&] {
@@ -273,7 +252,13 @@ int main() {
                             });
                         });
 
-                        ui.text(std::to_string(static_cast<int>(stat.value * 100.0f + 0.5f)) + "%", text_style(20, TEXT_MUTED));
+                        ui.panel({
+                            .sizing = { dui::fixed(PERCENT_WIDTH), dui::fit() },
+                            .child_align_x = dui::AlignX::right,
+                            .background_color = dui::transparent,
+                        }, [&] {
+                            ui.text(std::to_string(static_cast<int>(stat.value * 100.0f + 0.5f)) + "%", text_style(20, TEXT_MUTED));
+                        });
                     });
                 }
             });
@@ -356,19 +341,21 @@ int main() {
                         ui.panel({
                             .sizing = { dui::grow(), dui::fit() },
                             .flex_dir = dui::FlexDir::row,
+                            .child_align_y = dui::AlignY::center,
                             .child_gap = px(10),
                             .background_color = dui::transparent,
                         }, [&] {
                             ui.panel({
                                 .sizing = { dui::fixed(px(12)), dui::fixed(px(12)) },
-                                .align_y = dui::AlignY::center,
                                 .corner_roundness = dui::uniform_roundness(dui::rounded_full),
                                 .background_color = kind.color,
                             });
 
-                            ui.text(kind.name, dui::TextStyle{
-                                .text_config = text_style(17, TEXT_DARK).text_config,
-                                .align_y = dui::AlignY::center,
+                            ui.panel({
+                                .sizing = { dui::grow(), dui::fit() },
+                                .background_color = dui::transparent,
+                            }, [&] {
+                                ui.text(kind.name, text_style(17, TEXT_DARK));
                             });
 
                             button("eat_" + std::to_string(snack_id), "Eat", kind.color, true, 15, spacing(12, 5, 12, 5),
@@ -397,98 +384,42 @@ int main() {
     };
 
     while (!WindowShouldClose()) {
-        dui::MouseState mouse_state{
-            .mouse_pos = { GetMouseX(), GetMouseY() },
-            .left = {
-                .down = IsMouseButtonDown(MOUSE_BUTTON_LEFT),
-                .pressed = IsMouseButtonPressed(MOUSE_BUTTON_LEFT),
-                .released = IsMouseButtonReleased(MOUSE_BUTTON_LEFT),
-            },
-            .right = {
-                .down = IsMouseButtonDown(MOUSE_BUTTON_RIGHT),
-                .pressed = IsMouseButtonPressed(MOUSE_BUTTON_RIGHT),
-                .released = IsMouseButtonReleased(MOUSE_BUTTON_RIGHT),
-            },
-            .middle = {
-                .down = IsMouseButtonDown(MOUSE_BUTTON_MIDDLE),
-                .pressed = IsMouseButtonPressed(MOUSE_BUTTON_MIDDLE),
-                .released = IsMouseButtonReleased(MOUSE_BUTTON_MIDDLE),
-            },
-        };
-
-        ui.begin_ui({ GetScreenWidth(), GetScreenHeight() }, mouse_state, dui::FlexDir::column);
+        ui.begin_ui({ GetScreenWidth(), GetScreenHeight() }, get_raylib_mouse_state(), dui::FlexDir::column);
 
         ui.panel({
-            .flex_dir = dui::FlexDir::column,
-            .align_x = dui::AlignX::center,
-            .align_y = dui::AlignY::center,
-            .child_gap = px(24),
+            .sizing = { dui::grow(), dui::grow() },
+            .child_align_x = dui::AlignX::center,
+            .child_align_y = dui::AlignY::center,
             .background_color = dui::transparent,
         }, [&] {
             ui.panel({
-                .flex_dir = dui::FlexDir::row,
+                .flex_dir = dui::FlexDir::column,
                 .child_gap = px(24),
                 .background_color = dui::transparent,
             }, [&] {
-                doug_card();
-                stash_card();
-            });
+                ui.panel({
+                    .flex_dir = dui::FlexDir::row,
+                    .child_gap = px(24),
+                    .background_color = dui::transparent,
+                }, [&] {
+                    doug_card();
+                    stash_card();
+                });
 
-            dialog_box();
+                dialog_box();
+            });
         });
 
         ui.end_ui();
 
-        BeginDrawing();
-        ClearBackground(Color{ 38, 41, 54, 255 });
+        BeginDrawing(); {
+            ClearBackground(Color{ 38, 41, 54, 255 });
 
-        for (const dui::RenderCommand& render_command : ui.render()) {
-            std::visit(overloaded{
-                [](const dui::RectRenderCommand& cmd) {
-                    Rectangle rect = to_raylib(cmd.bounds);
-                    float radius = cmd.corner_radii[0];
-                    if (cmd.fill_color.a > 0) {
-                        DrawRectangleRounded(rect, raylib_roundness(rect, radius), ROUNDED_RECT_SEGMENTS, to_raylib(cmd.fill_color));
-                    }
-                    if (cmd.border_width > 0 && cmd.border_color.a > 0) {
-                        float width = cmd.border_width;
-                        Rectangle inner = { rect.x + width, rect.y + width, rect.width - 2 * width, rect.height - 2 * width };
-                        if (inner.width > 0 && inner.height > 0) {
-                            float inner_radius = std::max(radius - width, 0.0f);
-                            DrawRectangleRoundedLinesEx(inner, raylib_roundness(inner, inner_radius), ROUNDED_RECT_SEGMENTS, width, to_raylib(cmd.border_color));
-                        }
-                    }
-                },
-                [&](const dui::ImageRenderCommand& cmd) {
-                    auto it = textures.find(cmd.texture_handle);
-                    if (it == textures.end()) {
-                        DrawRectangleRec(to_raylib(cmd.bounds), PURPLE);
-                        return;
-                    }
-
-                    const Texture2D& texture = it->second;
-                    Rectangle source = { 0.0f, 0.0f, static_cast<float>(texture.width), static_cast<float>(texture.height) };
-                    auto& ns = cmd.nine_slice_insets;
-                    if (ns.left > 0 || ns.right > 0 || ns.top > 0 || ns.bottom > 0) {
-                        auto info = NPatchInfo{ source, int(ns.left), int(ns.top), int(ns.right), int(ns.bottom), NPATCH_NINE_PATCH };
-                        DrawTextureNPatch(texture, info, to_raylib(cmd.bounds), Vector2{ 0.0f, 0.0f }, 0.0f, to_raylib(cmd.tint));
-                    } else {
-                        DrawTexturePro(texture, source, to_raylib(cmd.bounds), Vector2{ 0.0f, 0.0f }, 0.0f, to_raylib(cmd.tint));
-                    }
-                },
-                [&](const dui::TextRenderCommand& cmd) {
-                    DrawTextEx(font_for(cmd.font_handle), std::string(cmd.text).c_str(), Vector2{ cmd.top_left.x, cmd.top_left.y }, cmd.size, cmd.spacing, to_raylib(cmd.color));
-                },
-                [](const auto&) {},
-            }, render_command);
-        }
-
-        EndDrawing();
+            example_render_ui(ui);
+        } EndDrawing();
     }
 
-    UnloadFont(inter_font);
-    UnloadTexture(ui_frame_texture);
-    UnloadTexture(doug_texture);
+    raylib_resource_registry.unload_all();
     CloseWindow();
 
     return 0;

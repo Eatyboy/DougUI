@@ -32,6 +32,8 @@ inline bool approximately(float a, float b) {
     return std::fabs(a - b) < EPSILON;
 }
 
+constexpr float lerp(float a, float b, float t) { return a + t * (b - a); }
+
 struct Vec2;
 
 struct Int2 {
@@ -168,7 +170,7 @@ struct Vec2 {
 
     Vec2() = default;
     Vec2(float f) : x(f), y(f) {}
-    Vec2(float x, float y) : x(x), y(y) {}
+    constexpr Vec2(float x, float y) : x(x), y(y) {}
     Vec2(int x, int y) : x(static_cast<float>(x)), y(static_cast<float>(y)) {}
     Vec2(Int2 i) : x(static_cast<float>(i.x)), y(static_cast<float>(i.y)) {}
 
@@ -316,6 +318,13 @@ inline const Vec2 Vec2::right(1, 0);
 inline const Vec2 Vec2::min(-std::numeric_limits<float>::max(), -std::numeric_limits<float>::max());
 inline const Vec2 Vec2::max(std::numeric_limits<float>::max(), std::numeric_limits<float>::max());
 
+constexpr Vec2 lerp(Vec2 a, Vec2 b, float t) { 
+    return {
+        lerp(a.x, b.x, t),
+        lerp(a.y, b.y, t)
+    };
+}
+
 struct Rect {
     float x;
     float y;
@@ -347,12 +356,24 @@ struct Color {
     }
 };
 
+constexpr Color lerp(Color a, Color b, float t) { 
+    return Color{
+        static_cast<uint8_t>(lerp(static_cast<float>(a.r), static_cast<float>(b.r), t)),
+        static_cast<uint8_t>(lerp(static_cast<float>(a.g), static_cast<float>(b.g), t)),
+        static_cast<uint8_t>(lerp(static_cast<float>(a.b), static_cast<float>(b.b), t)),
+        static_cast<uint8_t>(lerp(static_cast<float>(a.a), static_cast<float>(b.a), t)),
+    };
+}
+
 constexpr Color transparent = {0,0,0,0};
 constexpr Color white = { 255,255,255 };
 constexpr Color black = {0,0,0};
 constexpr Color gray = {130,130,130};
 constexpr Color light_gray = {200,200,200};
 constexpr Color dark_gray = {80,80,80};
+
+constexpr Color darken(Color c, float amount) { return lerp(c, black, amount); }
+constexpr Color lighten(Color c, float amount) { return lerp(c, white, amount); }
 
 struct NineSliceInsets {
     float left = 0;
@@ -441,23 +462,6 @@ struct MouseState {
     InputButtonState middle;
 };
 
-enum class PositionMode {
-    relative,
-    absolute,
-};
-
-struct Positioning {
-    Vec2 position = { 0, 0 };
-    PositionMode mode = PositionMode::relative;
-};
-
-inline Positioning absolute(Vec2 position) { return Positioning{ position, PositionMode::absolute }; }
-
-enum class FlexDir {
-    row,
-    column,
-};
-
 enum class AlignX {
     left,
     center,
@@ -468,6 +472,35 @@ enum class AlignY {
     top,
     center,
     bottom,
+};
+
+constexpr float to_fraction(AlignX a) { return a == AlignX::left ? 0.0f : a == AlignX::center ? 0.5f : 1.0f; }
+constexpr float to_fraction(AlignY a) { return a == AlignY::top ? 0.0f : a == AlignY::center ? 0.5f : 1.0f; }
+
+enum class PositionMode {
+    relative,
+    absolute,
+    floating,
+};
+
+struct Positioning {
+    PositionMode mode = PositionMode::relative;
+    Vec2 offset = { 0, 0 };
+    Vec2 anchor = { 0, 0 };
+    Vec2 pivot = { 0, 0 };
+};
+
+inline Positioning absolute(Vec2 offset) { return Positioning{ PositionMode::absolute, offset }; }
+inline Positioning anchored(Vec2 anchor, Vec2 offset = {}) { return { PositionMode::absolute, offset, anchor, anchor }; }
+inline Positioning anchored(Vec2 anchor, Vec2 pivot, Vec2 offset) { return { PositionMode::absolute, offset, anchor, pivot }; }
+inline Positioning anchored(AlignX x, AlignY y, Vec2 offset = {}) {
+    Vec2 a = { to_fraction(x), to_fraction(y) };
+    return { PositionMode::absolute, offset, a, a };
+}
+
+enum class FlexDir {
+    row,
+    column,
 };
 
 enum class SizingMode {
@@ -521,8 +554,8 @@ struct Style {
 
     Positioning positioning;
     FlexDir flex_dir = FlexDir::row;
-    AlignX align_x = AlignX::left;
-    AlignY align_y = AlignY::top;
+    AlignX child_align_x = AlignX::left;
+    AlignY child_align_y = AlignY::top;
     float child_gap = 0;
 
     std::array<float, CORNER_COUNT> corner_roundness = { 0 };
@@ -619,6 +652,16 @@ struct Element {
     inline bool is_text() const {
         return style.text_config.font != 0;
     }
+
+    inline int in_flow_child_count() const {
+        int result = 0;
+        for (auto* child : children) {
+            if (child->style.positioning.mode == PositionMode::relative) {
+                result++;
+            }
+        }
+        return result;
+    }
 };
 
 struct Callbacks {
@@ -635,8 +678,8 @@ struct PanelStyle {
 
     Positioning positioning;
     FlexDir flex_dir = FlexDir::row;
-    AlignX align_x = AlignX::left;
-    AlignY align_y = AlignY::top;
+    AlignX child_align_x = AlignX::left;
+    AlignY child_align_y = AlignY::top;
     float child_gap = 0;
 
     std::array<float, CORNER_COUNT> corner_roundness = { 0 };
@@ -656,14 +699,13 @@ struct PanelStyle {
             .margin = margin,
             .positioning = positioning,
             .flex_dir = flex_dir,
-            .align_x = align_x,
-            .align_y = align_y,
+            .child_align_x = child_align_x,
+            .child_align_y = child_align_y,
             .child_gap = child_gap,
             .corner_roundness = corner_roundness,
             .background_color = background_color,
             .texture = texture,
             .border_width = border_width,
-
             .border_color = border_color,
         };
     }
@@ -673,19 +715,15 @@ struct TextStyle {
     TextConfig text_config;
 
     Positioning positioning;
-    AlignX align_x = AlignX::left;
-    AlignY align_y = AlignY::top;
     Spacing margin;
 
     bool is_active = true;
 
     inline Style to_style() const {
         return Style{
-            .sizing = { grow(), fixed(0) },
+            .sizing = { fit(), fixed(0) },
             .margin = margin,
             .positioning = positioning,
-            .align_x = align_x,
-            .align_y = align_y,
             .text_config = text_config
         };
     }
@@ -749,6 +787,14 @@ struct Rect2DRenderInstance {
     float edge_softness = 1; // Anti-aliasing width in pixels
     Rect2DRenderSampleMode sample_mode = Rect2DRenderSampleMode::solid;
     float _pad = 0; // For 16-byte alignment
+};
+
+/// <summary>
+/// Helper for std::visit, particularly when visiting render commands
+/// </summary>
+template<class... Ts> 
+struct overloaded : Ts... { 
+    using Ts::operator()...; 
 };
 
 inline uint64_t get_element_id(const char* label, Element* parent) {
@@ -855,7 +901,6 @@ inline void UIContext::open_element(const Style& style) {
     }
 
     element->style = style;
-    if (style.positioning.mode == PositionMode::absolute) element->position = style.positioning.position;
     if (style.sizing.width.mode == SizingMode::fixed) element->size.x = style.sizing.width.value;
     if (style.sizing.height.mode == SizingMode::fixed) element->size.y = style.sizing.height.value;
 
@@ -875,7 +920,7 @@ inline void UIContext::close_element() {
         element->size = measure_text_function(element->label, element->style.text_config);
     }
 
-    float total_child_gap = fmaxf(static_cast<float>(element->children.size()) - 1, 0) * element->style.child_gap;
+    float total_child_gap = fmaxf(static_cast<float>(element->in_flow_child_count()) - 1, 0) * element->style.child_gap;
 
     Texture image = element->style.texture;
     if (element->style.sizing.width.mode == SizingMode::fit) {
@@ -891,7 +936,7 @@ inline void UIContext::close_element() {
         }
     }
 
-    if (parent->style.sizing.width.mode == SizingMode::fit) {
+    if (parent->style.sizing.width.mode == SizingMode::fit && element->style.positioning.mode == PositionMode::relative) {
         float effective_width = element->size.x + element->style.margin.left + element->style.margin.right;
         parent->size.x = parent->style.flex_dir == FlexDir::row
             ? parent->size.x + effective_width
@@ -905,7 +950,7 @@ inline void UIContext::fit_heights(Element* element) {
 
     for (auto* child : element->children) fit_heights(child);
 
-    float total_child_gap = fmaxf(static_cast<float>(element->children.size()) - 1, 0) * element->style.child_gap;
+    float total_child_gap = fmaxf(static_cast<float>(element->in_flow_child_count()) - 1, 0) * element->style.child_gap;
 
     if (element->style.sizing.height.mode == SizingMode::fit) {
         Texture image = element->style.texture;
@@ -923,7 +968,7 @@ inline void UIContext::fit_heights(Element* element) {
 
     if (parent == nullptr) return;
 
-    if (parent->style.sizing.height.mode == SizingMode::fit) {
+    if (parent->style.sizing.height.mode == SizingMode::fit && element->style.positioning.mode == PositionMode::relative) {
         float effective_height = element->size.y + element->style.margin.top + element->style.margin.bottom;
         parent->size.y = parent->style.flex_dir == FlexDir::row
             ? fmaxf(effective_height, parent->size.y) 
@@ -956,28 +1001,40 @@ inline void UIContext::grow_widths() {
         float remaining_width = element->width();
         remaining_width -= element->style.padding.left + element->style.padding.right;
 
-        std::vector<Element*> growable_widths;
+        std::vector<Element*> width_growable_children;
         for (Element* child : element->children) {
+            if (child->style.positioning.mode == PositionMode::floating) {
+                if (child->style.sizing.width.mode == SizingMode::grow) {
+                    child->size.x = root->width() - child->style.margin.left - child->style.margin.right;
+                }
+                continue;
+            } else if (child->style.positioning.mode == PositionMode::absolute) {
+                if (child->style.sizing.width.mode == SizingMode::grow) {
+                    child->size.x = element->width() - child->style.margin.left - child->style.margin.right;
+                }
+                continue;
+            }
+
             if (is_flex_row) remaining_width -= child->width() + child->style.margin.left + child->style.margin.right;
-            if (child->style.sizing.width.mode == SizingMode::grow) growable_widths.push_back(child);
+            if (child->style.sizing.width.mode == SizingMode::grow) width_growable_children.push_back(child);
         }
 
-        if (growable_widths.empty()) continue;
+        if (width_growable_children.empty()) continue;
 
         if (!is_flex_row) {
-            for (auto* child : growable_widths) {
+            for (auto* child : width_growable_children) {
                 child->size.x = remaining_width - child->style.margin.left - child->style.margin.right;
             }
             continue;
         }
         
-        remaining_width -= fmaxf(static_cast<float>(element->children.size()) - 1, 0) * element->style.child_gap;
+        remaining_width -= fmaxf(static_cast<float>(element->in_flow_child_count()) - 1, 0) * element->style.child_gap;
 
         while (remaining_width > EPSILON) {
-            float smallest_width = growable_widths.front()->width();
+            float smallest_width = width_growable_children.front()->width();
             float second_smallest_width = std::numeric_limits<float>::max();
             float width_to_add = remaining_width;
-            for (auto* child : growable_widths) {
+            for (auto* child : width_growable_children) {
                 if (child->width() < smallest_width) {
                     second_smallest_width = smallest_width;
                     smallest_width = child->width();
@@ -988,9 +1045,9 @@ inline void UIContext::grow_widths() {
                 }
             }
 
-            width_to_add = fminf(width_to_add, remaining_width / growable_widths.size());
+            width_to_add = fminf(width_to_add, remaining_width / width_growable_children.size());
 
-            for (auto* child : growable_widths) {
+            for (auto* child : width_growable_children) {
                 if (approximately(child->width(), smallest_width)) {
                     child->size.x += width_to_add;
                     remaining_width -= width_to_add;
@@ -1013,28 +1070,41 @@ inline void UIContext::grow_heights() {
         float remaining_height = element->height();
         remaining_height -= element->style.padding.top + element->style.padding.bottom;
 
-        std::vector<Element*> growable_heights;
+        std::vector<Element*> height_growable_children;
         for (Element* child : element->children) {
+            if (child->style.positioning.mode == PositionMode::floating) {
+                if (child->style.sizing.height.mode == SizingMode::grow) {
+                    child->size.y = root->height() - child->style.margin.top - child->style.margin.bottom;
+                }
+                continue;
+            }
+            if (child->style.positioning.mode == PositionMode::absolute) {
+                if (child->style.sizing.height.mode == SizingMode::grow) {
+                    child->size.y = element->height() - child->style.margin.top - child->style.margin.bottom;
+                }
+                continue;
+            }
+
             if (is_flex_column) remaining_height -= child->height() + child->style.margin.top + child->style.margin.bottom;
-            if (child->style.sizing.height.mode == SizingMode::grow) growable_heights.push_back(child);
+            if (child->style.sizing.height.mode == SizingMode::grow) height_growable_children.push_back(child);
         }
 
-        if (growable_heights.empty()) continue;
+        if (height_growable_children.empty()) continue;
 
         if (!is_flex_column) {
-            for (auto* child : growable_heights) {
+            for (auto* child : height_growable_children) {
                 child->size.y = remaining_height - child->style.margin.top - child->style.margin.bottom;
             }
             continue;
         }
 
-        remaining_height -= fmaxf(static_cast<float>(element->children.size()) - 1, 0) * element->style.child_gap;
+        remaining_height -= fmaxf(static_cast<float>(element->in_flow_child_count()) - 1, 0) * element->style.child_gap;
 
         while (remaining_height > EPSILON) {
-            float smallest_height = growable_heights.front()->height();
+            float smallest_height = height_growable_children.front()->height();
             float second_smallest_height = std::numeric_limits<float>::max();
             float height_to_add = remaining_height;
-            for (auto* child : growable_heights) {
+            for (auto* child : height_growable_children) {
                 if (child->height() < smallest_height) {
                     second_smallest_height = smallest_height;
                     smallest_height = child->height();
@@ -1045,9 +1115,9 @@ inline void UIContext::grow_heights() {
                 }
             }
 
-            height_to_add = fminf(height_to_add, remaining_height / growable_heights.size());
+            height_to_add = fminf(height_to_add, remaining_height / height_growable_children.size());
 
-            for (auto* child : growable_heights) {
+            for (auto* child : height_growable_children) {
                 if (approximately(child->height(), smallest_height)) {
                     child->size.y += height_to_add;
                     remaining_height -= height_to_add;
@@ -1064,57 +1134,49 @@ inline void UIContext::layout_elements() {
         Element* element = element_stack.back();
         element_stack.pop_back();
 
-        element->position.x += element->style.margin.left;
-        element->position.y += element->style.margin.top;
-
-        if (element->style.positioning.mode == PositionMode::absolute || element->parent != nullptr) {
-            switch (element->style.align_x) {
-            case AlignX::center:
-                element->position.x += (element->parent->size.x - element->size.x) / 2.0f;
-                break;
-            case AlignX::right:
-                element->position.x += element->parent->size.x - element->size.x;
-                break;
-            }
-            switch (element->style.align_y) {
-            case AlignY::center:
-                element->position.y += (element->parent->size.y - element->size.y) / 2.0f;
-                break;
-            case AlignY::bottom:
-                element->position.y += element->parent->size.y - element->size.y;
-                break;
-            }
-        }
         if (element->children.empty()) continue;
         for (Element* child : element->children) element_stack.push_back(child);
 
         bool is_flex_row = element->style.flex_dir == FlexDir::row;
 
-        float total_along_size = 0.0f;
+        float total_along_space = is_flex_row 
+            ? element->size.x - element->style.padding.left - element->style.padding.right
+            : element->size.y - element->style.padding.top - element->style.padding.bottom;
+        float total_along_child_size = 0.0f;
         for (Element* child : element->children) {
-            total_along_size += is_flex_row ? child->size.x : child->size.y;
+            if (child->style.positioning.mode != PositionMode::relative) continue;
+            total_along_child_size += is_flex_row 
+                ? child->size.x + child->style.margin.left + child->style.margin.right
+                : child->size.y + child->style.margin.top + child->style.margin.bottom;
         }
+        float total_child_gap = fmaxf(static_cast<float>(element->in_flow_child_count()) - 1, 0) * element->style.child_gap;
+        float along_free_space = total_along_space - total_along_child_size - total_child_gap;
 
-        float curr_along_size = is_flex_row ? element->size.x : element->size.y;
-        float free_space = curr_along_size - total_along_size;
-
-        float along_offset = 0.0f;
-        float across_offset = 0.0f;
-        float cursor = is_flex_row ? element->style.padding.left : element->style.padding.top;
+        float cursor = is_flex_row
+            ? element->style.padding.left + to_fraction(element->style.child_align_x) * along_free_space
+            : element->style.padding.top + to_fraction(element->style.child_align_y) * along_free_space;
 
         for (Element* child : element->children) {
-            if (child->style.positioning.mode == PositionMode::absolute) continue;
-
-            child->position += element->position;
-            if (is_flex_row) child->position.y += element->style.padding.top;
-            else child->position.x += element->style.padding.left;
-
-            if (is_flex_row) {
-                child->position.x += cursor;
-                cursor += child->size.x + element->style.child_gap;
+            if (child->style.positioning.mode == PositionMode::floating) {
+                child->position = root->position + child->style.positioning.anchor * root->size - child->style.positioning.pivot * child->size + child->style.positioning.offset;
+            } else if (child->style.positioning.mode == PositionMode::absolute) {
+                child->position = element->position + child->style.positioning.anchor * element->size - child->style.positioning.pivot * child->size + child->style.positioning.offset;
             } else {
-                child->position.y += cursor;
-                cursor += child->size.y + element->style.child_gap;
+                child->position = element->position + child->style.positioning.offset;
+
+                if (is_flex_row) {
+                    float across_free_space = element->size.y - element->style.padding.top - element->style.padding.bottom
+                        - child->size.y - child->style.margin.top - child->style.margin.bottom;
+                    child->position.x += cursor + child->style.margin.left;
+                    child->position.y += element->style.padding.top + child->style.margin.top + to_fraction(element->style.child_align_y) * across_free_space;
+                    cursor += child->size.x + child->style.margin.left + child->style.margin.right + element->style.child_gap;
+                } else {
+                    float across_free_space = element->size.x - element->style.padding.left - element->style.padding.right
+                        - child->size.x - child->style.margin.left - child->style.margin.right;
+                    child->position.x += element->style.padding.left + child->style.margin.left + to_fraction(element->style.child_align_x) * across_free_space;
+                    child->position.y += cursor + child->style.margin.top;
+                    cursor += child->size.y + child->style.margin.top + child->style.margin.bottom + element->style.child_gap;
+                }
             }
         }
     }

@@ -16,7 +16,7 @@ if(NOT TARGET raylib)
     FetchContent_MakeAvailable(raylib)
 endif()
 
-add_executable(dougui_example_raylib main.cpp)
-target_link_libraries(dougui_example_raylib PRIVATE dougui::dougui raylib)
-target_compile_definitions(dougui_example_raylib PRIVATE DOUGUI_EXAMPLE_RESOURCES="${CMAKE_CURRENT_SOURCE_DIR}/resources")
+add_executable(dougui_example_raylib_counter main.cpp)
+target_link_libraries(dougui_example_raylib_counter PRIVATE dougui::dougui dougui::raylib raylib)
+target_compile_definitions(dougui_example_raylib_counter PRIVATE DOUGUI_EXAMPLE_RESOURCES="${CMAKE_CURRENT_SOURCE_DIR}/resources")
 
